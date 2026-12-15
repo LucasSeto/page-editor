@@ -29,6 +29,65 @@ let toastTimer;
 let saveTimer;
 let dragState = null;
 let dragPreview = null;
+let undoStack = [];
+let redoStack = [];
+let historyTimer = null;
+let restoringHistory = false;
+
+function getHistorySnapshot() {
+  syncActivePage();
+  return JSON.stringify({ pages, activePageId, pageSizeId, pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT, selectedId });
+}
+
+undoStack.push(getHistorySnapshot());
+
+function commitHistorySnapshot() {
+  historyTimer = null;
+  const snapshot = getHistorySnapshot();
+  if (snapshot === undoStack.at(-1)) return;
+  undoStack.push(snapshot);
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack = [];
+}
+
+function restoreHistorySnapshot(snapshot) {
+  const state = JSON.parse(snapshot);
+  pages = state.pages;
+  activePageId = state.activePageId;
+  pageSizeId = state.pageSizeId;
+  PAGE_WIDTH = state.pageWidth || PAGE_SIZES[pageSizeId].width;
+  PAGE_HEIGHT = state.pageHeight || PAGE_SIZES[pageSizeId].height;
+  objects = pages.find((item) => item.id === activePageId)?.objects || [];
+  selectedId = objects.some((item) => item.id === state.selectedId) ? state.selectedId : null;
+  const editor = document.querySelector('#prop-text');
+  if (document.activeElement === editor) editor.value = selectedObject()?.text || '';
+  document.querySelector('#paper-size').value = pageSizeId;
+  render();
+  restoringHistory = true;
+  saveDocument();
+  restoringHistory = false;
+}
+
+function undoDocument() {
+  if (historyTimer) {
+    clearTimeout(historyTimer);
+    commitHistorySnapshot();
+  }
+  if (undoStack.length < 2) return;
+  redoStack.push(undoStack.pop());
+  restoreHistorySnapshot(undoStack.at(-1));
+}
+
+function redoDocument() {
+  if (!redoStack.length) return;
+  if (historyTimer) {
+    clearTimeout(historyTimer);
+    historyTimer = null;
+  }
+  const snapshot = redoStack.pop();
+  undoStack.push(snapshot);
+  restoreHistorySnapshot(snapshot);
+}
 
 function createId() {
   return globalThis.crypto?.randomUUID?.() ?? `object-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -51,7 +110,13 @@ function colorWithOpacity(color, opacity) {
 }
 
 function renderMathContent(element, source) {
-  element.textContent = source;
+  // Only recognize the small set of inline tags the formatting toolbar writes.
+  // Escape all other input before allowing those tags through.
+  const safeSource = String(source).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/&lt;(\/?(?:b|i|u))&gt;/gi, '<$1>')
+    .replace(/&lt;(left|center|right)&gt;/gi, '<div style="text-align:$1">')
+    .replace(/&lt;\/(left|center|right)&gt;/gi, '</div>');
+  element.innerHTML = safeSource;
   if (!window.renderMathInElement) return;
   window.renderMathInElement(element, {
     throwOnError: false,
@@ -172,6 +237,10 @@ function syncActivePage() {
 
 function saveDocument() {
   syncActivePage();
+  if (!restoringHistory) {
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(commitHistorySnapshot, 450);
+  }
   saveStatus.textContent = 'Saving…';
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -1061,17 +1130,74 @@ document.querySelector('#prop-corner-radius').addEventListener('change', (event)
   event.currentTarget.value = String(cornerRadius);
 });
 
+function toggleInlineMarkup(value, start, end, key) {
+  const tags = { bold: ['<b>', '</b>'], italic: ['<i>', '</i>'], underline: ['<u>', '</u>'] };
+  const [open, close] = tags[key];
+  const selected = value.slice(start, end);
+  const hasBoundaryTags = value.slice(start - open.length, start) === open && value.slice(end, end + close.length) === close;
+  const hasSelectedTags = selected.includes(open) && selected.includes(close);
+  const shouldRemove = hasBoundaryTags || hasSelectedTags;
+  const replacement = shouldRemove
+    ? selected.replaceAll(open, '').replaceAll(close, '')
+    : `${open}${selected}${close}`;
+  let text;
+  if (hasBoundaryTags) {
+    text = `${value.slice(0, start - open.length)}${replacement}${value.slice(end + close.length)}`;
+    start -= open.length;
+  } else text = `${value.slice(0, start)}${replacement}${value.slice(end)}`;
+  return {
+    text,
+    selectionStart: shouldRemove ? start : start + open.length,
+    selectionEnd: shouldRemove ? start + replacement.length : start + open.length + selected.length,
+  };
+}
+
+function alignSelectedLines(value, selectedStart, selectedEnd, align) {
+  const start = value.lastIndexOf('\n', selectedStart - 1) + 1;
+  const nextLineBreak = value.indexOf('\n', selectedEnd);
+  const end = nextLineBreak === -1 ? value.length : nextLineBreak;
+  const selectedLines = value.slice(start, end);
+  const aligned = selectedLines.match(/<(left|center|right)>[\s\S]*?<\/\1>/i);
+  const withoutAlignment = selectedLines.replace(/<(left|center|right)>|<\/(?:left|center|right)>/gi, '');
+  const replacement = aligned?.[1].toLowerCase() === align
+    ? withoutAlignment
+    : `<${align}>${withoutAlignment}</${align}>`;
+  return { text: `${value.slice(0, start)}${replacement}${value.slice(end)}`, selectionStart: start, selectionEnd: start + replacement.length };
+}
+
+function applyInlineFormat(key) {
+  const object = selectedObject();
+  const editor = document.querySelector('#prop-text');
+  if (object?.type !== 'text' || document.activeElement !== editor || editor.selectionStart === editor.selectionEnd) return;
+  const result = toggleInlineMarkup(editor.value, editor.selectionStart, editor.selectionEnd, key);
+  object.text = result.text;
+  editor.value = object.text;
+  editor.focus();
+  editor.setSelectionRange(result.selectionStart, result.selectionEnd);
+  renderPage();
+  saveDocument();
+}
+
+function applyParagraphAlignment(align) {
+  const object = selectedObject();
+  const editor = document.querySelector('#prop-text');
+  if (object?.type !== 'text' || document.activeElement !== editor || editor.selectionStart === editor.selectionEnd) return;
+  const result = alignSelectedLines(editor.value, editor.selectionStart, editor.selectionEnd, align);
+  object.text = result.text;
+  editor.value = object.text;
+  editor.focus();
+  editor.setSelectionRange(result.selectionStart, result.selectionEnd);
+  renderPage();
+  saveDocument();
+}
+
 [['#toggle-bold', 'bold'], ['#toggle-italic', 'italic'], ['#toggle-underline', 'underline']].forEach(([selector, key]) => {
-  document.querySelector(selector).addEventListener('click', () => {
-    const object = selectedObject();
-    if (object?.type === 'text') updateObject(object.id, { [key]: !object[key] });
-  });
+  document.querySelector(selector).addEventListener('mousedown', (event) => event.preventDefault());
+  document.querySelector(selector).addEventListener('click', () => applyInlineFormat(key));
 });
 document.querySelectorAll('.align-format').forEach((button) => {
-  button.addEventListener('click', () => {
-    const object = selectedObject();
-    if (object?.type === 'text') updateObject(object.id, { align: button.dataset.align });
-  });
+  button.addEventListener('mousedown', (event) => event.preventDefault());
+  button.addEventListener('click', () => applyParagraphAlignment(button.dataset.align));
 });
 
 document.querySelector('#remove-object').addEventListener('click', deleteSelected);
@@ -1085,10 +1211,35 @@ document.querySelector('#export-pdf').addEventListener('click', exportPdf);
 
 window.addEventListener('keydown', (event) => {
   const target = event.target;
+  const modifier = event.ctrlKey || event.metaKey;
+  if (modifier && event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    if (event.shiftKey) redoDocument();
+    else undoDocument();
+    return;
+  }
+  if (modifier && event.key.toLowerCase() === 'y') {
+    event.preventDefault();
+    redoDocument();
+    return;
+  }
+  if (modifier && target instanceof HTMLTextAreaElement && target.id === 'prop-text') {
+    const key = event.key.toLowerCase();
+    const formatKey = { b: 'bold', i: 'italic', u: 'underline' }[key];
+    if (formatKey) {
+      event.preventDefault();
+      applyInlineFormat(formatKey);
+      return;
+    }
+    if (event.shiftKey && ['l', 'e', 'r'].includes(key)) {
+      event.preventDefault();
+      applyParagraphAlignment({ l: 'left', e: 'center', r: 'right' }[key]);
+      return;
+    }
+  }
   const isEditing = target instanceof HTMLElement &&
     (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
   if (isEditing) return;
-  const modifier = event.ctrlKey || event.metaKey;
   if (modifier && event.key.toLowerCase() === 'c' && selectedId) {
     event.preventDefault();
     copySelected();

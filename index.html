@@ -34,7 +34,11 @@
           <button class="tool-button" id="open-project" type="button">
             <span class="tool-icon project-icon" aria-hidden="true">↥</span><span><strong>Open project</strong><small>Load a saved project</small></span>
           </button>
+          <button class="tool-button" id="stitch-project" type="button">
+            <span class="tool-icon project-icon" aria-hidden="true">＋</span><span><strong>Stitch project</strong><small>Add its pages here</small></span>
+          </button>
           <input id="project-file" type="file" accept=".json,application/json" hidden />
+          <input id="stitch-file" type="file" accept=".json,application/json" hidden />
           <label class="select-field paper-size-field"><span>Paper size</span><select id="paper-size"><option value="A4">A4 · 210 × 297 mm</option><option value="Letter">Letter · 8.5&quot; × 11&quot;</option><option value="Legal">Legal · 8.5&quot; × 14&quot;</option><option value="Tabloid">Tabloid · 11&quot; × 17&quot;</option><option value="A3">A3 · 297 × 420 mm</option><option value="A5">A5 · 148 × 210 mm</option></select></label>
           <div class="panel-divider"></div>
           <div class="pages-heading">
@@ -44,6 +48,7 @@
               <button class="small-icon-button" id="remove-page" type="button" title="Remove current page" aria-label="Remove current page">−</button>
             </div>
           </div>
+          <div class="page-list" id="page-list" aria-label="Project pages"></div>
           <div class="panel-divider"></div>
           <div class="layers-heading"><p class="panel-eyebrow">LAYERS <small>Drag to reorder</small></p><span id="layer-count">0</span></div>
           <div class="layer-list" id="layer-list"></div>

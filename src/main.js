@@ -525,6 +525,45 @@ function moveLayer(id, destination) {
 
 function renderPages() {
   document.querySelector('#remove-page').disabled = pages.length === 1;
+  const list = document.querySelector('#page-list');
+  list.replaceChildren();
+  pages.forEach((item, index) => {
+    const row = document.createElement('div');
+    row.className = `page-row${item.id === activePageId ? ' active' : ''}`;
+    row.draggable = true;
+    row.dataset.pageId = item.id;
+    row.addEventListener('dragstart', (event) => {
+      event.dataTransfer?.setData('text/plain', item.id);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+      row.classList.add('page-row-dragging');
+    });
+    row.addEventListener('dragend', () => list.querySelectorAll('.page-row').forEach((entry) => entry.classList.remove('page-row-dragging', 'page-row-target')));
+    row.addEventListener('dragover', (event) => { event.preventDefault(); row.classList.add('page-row-target'); });
+    row.addEventListener('dragleave', (event) => { if (!row.contains(event.relatedTarget)) row.classList.remove('page-row-target'); });
+    row.addEventListener('drop', (event) => {
+      event.preventDefault();
+      const sourceId = event.dataTransfer?.getData('text/plain');
+      const source = pages.findIndex((entry) => entry.id === sourceId);
+      const target = pages.findIndex((entry) => entry.id === item.id);
+      if (source < 0 || target < 0 || source === target) return;
+      const [moved] = pages.splice(source, 1);
+      pages.splice(target, 0, moved);
+      render();
+      saveDocument();
+    });
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'page-row-button';
+    button.setAttribute('aria-current', item.id === activePageId ? 'page' : 'false');
+    button.textContent = `${String(index + 1).padStart(2, '0')}  ${item.name || `Page ${index + 1}`}`;
+    button.addEventListener('click', () => { setActivePage(item.id); render(); });
+    const grip = document.createElement('span');
+    grip.className = 'page-row-grip';
+    grip.textContent = '⠿';
+    grip.setAttribute('aria-hidden', 'true');
+    row.append(button, grip);
+    list.append(row);
+  });
 }
 
 function setValue(selector, value) {
@@ -1006,6 +1045,54 @@ document.addEventListener('pointerdown', (event) => {
 });
 document.querySelector('#add-image').addEventListener('click', () => document.querySelector('#image-file').click());
 document.querySelector('#open-project').addEventListener('click', () => document.querySelector('#project-file').click());
+document.querySelector('#stitch-project').addEventListener('click', () => document.querySelector('#stitch-file').click());
+document.querySelector('#stitch-file').addEventListener('change', (event) => {
+  const file = event.currentTarget.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onerror = () => showToast('Could not read that project file.');
+  reader.onload = () => {
+    try {
+      syncActivePage();
+      const imported = parseProjectFile(JSON.parse(String(reader.result)));
+      const scaleX = PAGE_WIDTH / PAGE_SIZES[imported.pageSizeId].width;
+      const scaleY = PAGE_HEIGHT / PAGE_SIZES[imported.pageSizeId].height;
+      const usedNames = new Set(pages.map((item) => item.name));
+      const stitched = imported.pages.map((item) => {
+        let name = item.name;
+        if (usedNames.has(name)) {
+          let suffix = 2;
+          while (usedNames.has(`${name} (${suffix})`)) suffix += 1;
+          name = `${name} (${suffix})`;
+        }
+        usedNames.add(name);
+        return {
+          ...item,
+          id: createId(),
+          name,
+          objects: item.objects.map((object) => ({
+            ...object,
+            id: createId(),
+            x: object.x * scaleX,
+            y: object.y * scaleY,
+            width: object.width * scaleX,
+            height: object.height * scaleY,
+            ...(object.type === 'text' ? { fontSize: object.fontSize * Math.min(scaleX, scaleY) } : {}),
+          })),
+        };
+      });
+      pages.push(...stitched);
+      render();
+      saveDocument();
+      showToast(`${stitched.length} page${stitched.length === 1 ? '' : 's'} added to this project.`);
+    } catch (error) {
+      console.error('Could not stitch the project file.', error);
+      showToast(error instanceof Error ? error.message : 'Could not add that project file.');
+    }
+  };
+  reader.readAsText(file);
+  event.currentTarget.value = '';
+});
 document.querySelector('#project-file').addEventListener('change', (event) => {
   const file = event.currentTarget.files?.[0];
   if (!file) return;

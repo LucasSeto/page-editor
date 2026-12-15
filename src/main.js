@@ -23,6 +23,7 @@ let pages = savedDocument.pages;
 let activePageId = savedDocument.activePageId;
 let objects = pages.find((item) => item.id === activePageId).objects;
 let selectedId = null;
+let selectedIds = new Set();
 let clipboardObject = null;
 let zoom = DEFAULT_ZOOM;
 let toastTimer;
@@ -415,7 +416,7 @@ function renderPage() {
       if (object.shapeType === 'oval') element.style.borderRadius = '50%';
       if (object.shapeType === 'triangle') element.classList.add('triangle-shape');
     }
-    if (object.id === selectedId) element.classList.add('selected');
+    if (selectedIds.has(object.id)) element.classList.add('selected');
     ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].forEach((direction) => {
       const handle = document.createElement('span');
       handle.className = `resize-handle resize-${direction}`;
@@ -437,8 +438,37 @@ function renderPage() {
     holder.append(title, zoomLayer);
     pagesContainer.append(holder);
     canvas.addEventListener('click', (event) => {
+      if (canvas.dataset.marqueeMoved === 'true') {
+        canvas.dataset.marqueeMoved = 'false';
+        event.stopPropagation();
+        return;
+      }
       if (event.target !== canvasInner && event.target !== canvas) return;
       setActivePage(pageData.id);
+    });
+    canvasInner.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || event.target.closest('.page-object')) return;
+      const rect = canvasInner.getBoundingClientRect(), startX = event.clientX, startY = event.clientY;
+      const marquee = document.createElement('div');
+      marquee.className = 'selection-marquee';
+      canvasInner.append(marquee);
+      const update = (moveEvent) => {
+        const x1 = Math.min(startX, moveEvent.clientX), y1 = Math.min(startY, moveEvent.clientY);
+        const x2 = Math.max(startX, moveEvent.clientX), y2 = Math.max(startY, moveEvent.clientY);
+        Object.assign(marquee.style, { left: `${(x1 - rect.left) / zoom}px`, top: `${(y1 - rect.top) / zoom}px`, width: `${(x2 - x1) / zoom}px`, height: `${(y2 - y1) / zoom}px` });
+        if (x2 - x1 + y2 - y1 < 4) return;
+        canvas.dataset.marqueeMoved = 'true';
+        const hits = pageData.objects.filter((item) => {
+          const left = rect.left + item.x * zoom, top = rect.top + item.y * zoom;
+          return left <= x2 && left + item.width * zoom >= x1 && top <= y2 && top + item.height * zoom >= y1;
+        });
+        selectedIds = new Set(hits.map((item) => item.id)); selectedId = hits.at(-1)?.id ?? null;
+        document.querySelectorAll('.page-object').forEach((element) => element.classList.toggle('selected', selectedIds.has(element.dataset.id) && element.closest('.page')?.dataset.pageId === activePageId));
+        renderLayers(); renderInspector();
+      };
+      const finish = () => { window.removeEventListener('pointermove', update); marquee.remove(); };
+      window.addEventListener('pointermove', update); window.addEventListener('pointerup', finish, { once: true });
+      event.preventDefault();
     });
   });
   page = pagesContainer.querySelector(`[data-page-id="${CSS.escape(activePageId)}"] .page-content`) || pagesContainer.querySelector('.page-content');
@@ -451,7 +481,7 @@ function setActivePage(id, clearSelection = true) {
   activePageId = id;
   objects = activePage.objects;
   page = pagesContainer.querySelector(`[data-page-id="${CSS.escape(id)}"] .page-content`);
-  if (clearSelection) selectedId = null;
+  if (clearSelection) { selectedId = null; selectedIds.clear(); }
   document.querySelectorAll('.page').forEach((item) => item.classList.toggle('active-page', item.dataset.pageId === id));
   renderLayers();
   renderInspector();
@@ -614,6 +644,7 @@ function renderInspector() {
 }
 
 function render() {
+  if (selectedId && !selectedIds.size) selectedIds = new Set([selectedId]);
   renderPage();
   renderPages();
   renderLayers();
@@ -622,13 +653,14 @@ function render() {
 
 function selectObject(id) {
   selectedId = id;
+  selectedIds = new Set(id ? [id] : []);
   const editor = document.querySelector('#prop-text');
   const object = selectedObject();
   if (object?.type === 'text') editor.value = object.text;
   else if (document.activeElement === editor) editor.value = '';
   document.querySelectorAll('.page-object').forEach((element) => {
     const owningPage = element.closest('.page');
-    element.classList.toggle('selected', element.dataset.id === id && owningPage?.dataset.pageId === activePageId);
+    element.classList.toggle('selected', selectedIds.has(element.dataset.id) && owningPage?.dataset.pageId === activePageId);
   });
   renderLayers();
   renderInspector();
@@ -919,20 +951,20 @@ function bindNumberField(selector, key, min = 0) {
 }
 
 function moveSelected(dx, dy) {
-  const object = selectedObject();
-  if (!object) return;
-  updateObject(object.id, {
-    x: Math.max(0, object.x + dx),
-    y: Math.max(0, object.y + dy),
-  });
+  const selected = objects.filter((object) => selectedIds.has(object.id));
+  if (!selected.length) return;
+  const offsetX = Math.max(-Math.min(...selected.map((object) => object.x)), Math.min(dx, PAGE_WIDTH - Math.max(...selected.map((object) => object.x + object.width))));
+  const offsetY = Math.max(-Math.min(...selected.map((object) => object.y)), Math.min(dy, PAGE_HEIGHT - Math.max(...selected.map((object) => object.y + object.height))));
+  selected.forEach((object) => { object.x += offsetX; object.y += offsetY; });
+  render(); saveDocument();
 }
 
 function deleteSelected() {
-  if (!selectedId) return;
-  const selectedIndex = objects.findIndex((object) => object.id === selectedId);
-  if (selectedIndex < 0) return;
-  objects.splice(selectedIndex, 1);
+  if (!selectedIds.size) return;
+  objects = objects.filter((object) => !selectedIds.has(object.id));
+  pages.find((item) => item.id === activePageId).objects = objects;
   selectedId = null;
+  selectedIds.clear();
   render();
   saveDocument();
 }
@@ -953,42 +985,30 @@ async function exportPdf() {
       format: [PAGE_WIDTH * 0.75, PAGE_HEIGHT * 0.75],
       compress: true,
     });
+    if (!window.html2canvas) throw new Error('PDF export needs the rendering library. Check your internet connection and try again.');
+    await document.fonts?.ready;
     for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
       if (pageIndex > 0) doc.addPage([PAGE_WIDTH * 0.75, PAGE_HEIGHT * 0.75]);
-      for (const object of pages[pageIndex].objects) {
-        const x = object.x * 0.75;
-        const y = object.y * 0.75;
-        const width = object.width * 0.75;
-        const height = object.height * 0.75;
-        const opacity = getObjectOpacity(object) / 100;
-        if (opacity < 1 && object.type !== 'text') doc.setGState(new doc.GState({ opacity }));
-        if (object.type === 'image') {
-          const format = object.src.startsWith('data:image/png') ? 'PNG' : 'JPEG';
-          doc.addImage(object.src, format, x, y, width, height);
-        } else if (object.type === 'shape') {
-          doc.setFillColor(object.fillColor);
-          if (object.shapeType === 'triangle') {
-            doc.triangle(x + width / 2, y, x + width, y + height, x, y + height, 'F');
-          } else if (object.shapeType === 'rounded') {
-            const radius = Math.min(Number(object.cornerRadius ?? 18) * 0.75, width / 2, height / 2);
-            doc.roundedRect(x, y, width, height, radius, radius, 'F');
-          } else if (object.shapeType === 'oval') {
-            doc.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 'F');
-          } else {
-            doc.rect(x, y, width, height, 'F');
-          }
-        } else {
-          if (!window.html2canvas) throw new Error('Text export needs the rendering library. Check your internet connection and try again.');
-          const pageElement = pagesContainer.querySelectorAll('.page')[pageIndex];
-          const textElement = pageElement?.querySelector(`[data-id="${CSS.escape(object.id)}"] .text-content`);
-          if (!textElement) throw new Error('Could not prepare a text object for PDF export.');
-          const textCanvas = await window.html2canvas(textElement, { backgroundColor: null, scale: 2 / zoom, logging: false });
-          doc.addImage(textCanvas.toDataURL('image/png'), 'PNG', x, y, width, height);
-        }
-        if (opacity < 1 && object.type !== 'text') {
-          doc.setGState(new doc.GState({ opacity: 1 }));
-        }
-      }
+      const pageElement = pagesContainer.querySelectorAll('.page')[pageIndex];
+      if (!pageElement) throw new Error('Could not prepare a page for PDF export.');
+      const pageCanvas = await window.html2canvas(pageElement, {
+        backgroundColor: '#ffffff',
+        scale: 2,
+        width: PAGE_WIDTH,
+        height: PAGE_HEIGHT,
+        logging: false,
+        onclone: (clonedDocument) => {
+          clonedDocument.querySelectorAll('.page-zoom').forEach((layer) => { layer.style.transform = 'none'; });
+          clonedDocument.querySelectorAll('.page').forEach((pageClone) => {
+            pageClone.classList.remove('active-page', 'drop-target');
+            pageClone.querySelectorAll('.page-object').forEach((objectClone) => objectClone.classList.remove('selected', 'drag-source'));
+          });
+          // html2canvas can paint KaTeX's clipped accessibility MathML over its visible HTML formula.
+          clonedDocument.querySelectorAll('.katex-mathml').forEach((mathml) => mathml.remove());
+          clonedDocument.querySelectorAll('.resize-handle, .selection-marquee').forEach((item) => item.remove());
+        },
+      });
+      doc.addImage(pageCanvas.toDataURL('image/png'), 'PNG', 0, 0, PAGE_WIDTH * 0.75, PAGE_HEIGHT * 0.75);
     }
     syncActivePage();
     const project = {
@@ -1039,6 +1059,7 @@ document.addEventListener('pointerdown', (event) => {
   if (event.target.closest('.page-object, .layer-item, .inspector-fields, .shape-tool-wrap, button, input, textarea, select, label')) return;
   if (selectedId === null) return;
   selectedId = null;
+  selectedIds.clear();
   document.querySelectorAll('.page-object.selected').forEach((element) => element.classList.remove('selected'));
   renderLayers();
   renderInspector();
@@ -1362,6 +1383,7 @@ window.addEventListener('keydown', (event) => {
     addShape();
   } else if (event.key === 'Escape' && selectedId) {
     selectedId = null;
+    selectedIds.clear();
     render();
   } else if (event.key === 'Escape' && !shapeMenu.hidden) {
     shapeMenu.hidden = true;

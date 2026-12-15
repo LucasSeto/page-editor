@@ -583,6 +583,10 @@ function render() {
 
 function selectObject(id) {
   selectedId = id;
+  const editor = document.querySelector('#prop-text');
+  const object = selectedObject();
+  if (object?.type === 'text') editor.value = object.text;
+  else if (document.activeElement === editor) editor.value = '';
   document.querySelectorAll('.page-object').forEach((element) => {
     const owningPage = element.closest('.page');
     element.classList.toggle('selected', element.dataset.id === id && owningPage?.dataset.pageId === activePageId);
@@ -992,7 +996,7 @@ document.addEventListener('pointerdown', (event) => {
     shapeButton.setAttribute('aria-expanded', 'false');
   }
 });
-document.addEventListener('click', (event) => {
+document.addEventListener('pointerdown', (event) => {
   if (event.target.closest('.page-object, .layer-item, .inspector-fields, .shape-tool-wrap, button, input, textarea, select, label')) return;
   if (selectedId === null) return;
   selectedId = null;

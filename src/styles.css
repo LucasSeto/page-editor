@@ -110,6 +110,10 @@ button { color: inherit; }
 .page.active-page { outline: 2px solid #a7bda9; outline-offset: 2px; }
 .page.drop-target { outline: 3px solid #5b8c6b; outline-offset: 2px; }
 .page-content { position: relative; width: 794px; height: 1123px; overflow: hidden; }
+.page-context-menu { position: fixed; z-index: 20000; min-width: 172px; padding: 4px; border: 1px solid #d5d5d5; border-radius: 5px; background: #fff; box-shadow: 0 4px 14px #0003; font: 13px 'DM Sans', sans-serif; }
+.page-context-menu[hidden] { display: none; }
+.page-context-menu button { display: block; width: 100%; padding: 7px 22px; border: 0; border-radius: 3px; background: transparent; text-align: left; cursor: default; }
+.page-context-menu button:hover, .page-context-menu button:focus-visible { outline: 0; background: #e8f0fe; }
 .selection-marquee { position: absolute; z-index: 1000; border: 1px solid #5b8c6b; background: #5b8c6b22; pointer-events: none; }
 .page-object { position: absolute; cursor: move; user-select: none; touch-action: none; }
 .page-object.selected { outline: 1px solid #5b8c6b; outline-offset: 0; }

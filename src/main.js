@@ -14,6 +14,31 @@ const pagesContainer = document.querySelector('#pages-container');
 const layerList = document.querySelector('#layer-list');
 const saveStatus = document.querySelector('#save-status');
 const toast = document.querySelector('#toast');
+const pageContextMenu = document.createElement('div');
+pageContextMenu.className = 'page-context-menu';
+pageContextMenu.hidden = true;
+pageContextMenu.setAttribute('role', 'menu');
+const copyPageMenuItem = document.createElement('button');
+copyPageMenuItem.type = 'button';
+copyPageMenuItem.textContent = 'Copy page';
+copyPageMenuItem.setAttribute('role', 'menuitem');
+pageContextMenu.append(copyPageMenuItem);
+document.body.append(pageContextMenu);
+copyPageMenuItem.addEventListener('click', () => {
+  const sourcePage = pages.find((item) => item.id === contextMenuPageId);
+  if (sourcePage) {
+    clipboardPage = { ...sourcePage, name: `${sourcePage.name} copy`, objects: sourcePage.objects.map((item) => ({ ...item })) };
+    clipboardObjects = null;
+    showToast('Page copied. Select a page and paste to insert it beneath.');
+  }
+  pageContextMenu.hidden = true;
+});
+document.addEventListener('pointerdown', (event) => {
+  if (!pageContextMenu.contains(event.target)) pageContextMenu.hidden = true;
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') pageContextMenu.hidden = true;
+});
 
 const savedDocument = loadDocument();
 let pageSizeId = savedDocument.pageSizeId;
@@ -24,7 +49,9 @@ let activePageId = savedDocument.activePageId;
 let objects = pages.find((item) => item.id === activePageId).objects;
 let selectedId = null;
 let selectedIds = new Set();
-let clipboardObject = null;
+let clipboardObjects = null;
+let clipboardPage = null;
+let contextMenuPageId = null;
 let zoom = DEFAULT_ZOOM;
 let toastTimer;
 let saveTimer;
@@ -34,6 +61,7 @@ let undoStack = [];
 let redoStack = [];
 let historyTimer = null;
 let restoringHistory = false;
+const pressedArrowKeys = new Set();
 
 function getHistorySnapshot() {
   syncActivePage();
@@ -446,8 +474,9 @@ function renderPage() {
       if (event.target !== canvasInner && event.target !== canvas) return;
       setActivePage(pageData.id);
     });
-    canvasInner.addEventListener('pointerdown', (event) => {
+    const startMarquee = (event) => {
       if (event.button !== 0 || event.target.closest('.page-object')) return;
+      if (event.target.closest('.sidebar, aside, button, input, textarea, select, label')) return;
       const rect = canvasInner.getBoundingClientRect(), startX = event.clientX, startY = event.clientY;
       const marquee = document.createElement('div');
       marquee.className = 'selection-marquee';
@@ -469,6 +498,24 @@ function renderPage() {
       const finish = () => { window.removeEventListener('pointermove', update); marquee.remove(); };
       window.addEventListener('pointermove', update); window.addEventListener('pointerup', finish, { once: true });
       event.preventDefault();
+    };
+    canvasInner.addEventListener('pointerdown', startMarquee);
+    if (pageData.id === activePageId) {
+      document.querySelector('.page-scroll').onpointerdown = (event) => {
+        if (canvasInner.contains(event.target)) return;
+        if (event.target.closest('.sidebar, aside, button, input, textarea, select, label')) return;
+        startMarquee(event);
+      };
+    }
+    holder.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      const sourcePage = pages.find((item) => item.id === pageData.id);
+      if (!sourcePage) return;
+      contextMenuPageId = sourcePage.id;
+      pageContextMenu.hidden = false;
+      pageContextMenu.style.left = `${Math.max(4, Math.min(event.clientX, window.innerWidth - 176))}px`;
+      pageContextMenu.style.top = `${Math.max(4, Math.min(event.clientY, window.innerHeight - 44))}px`;
+      copyPageMenuItem.focus();
     });
   });
   page = pagesContainer.querySelector(`[data-page-id="${CSS.escape(activePageId)}"] .page-content`) || pagesContainer.querySelector('.page-content');
@@ -652,9 +699,10 @@ function render() {
 }
 
 function selectObject(id) {
+  const editor = document.querySelector('#prop-text');
+  if (selectedId !== id && document.activeElement === editor) editor.blur();
   selectedId = id;
   selectedIds = new Set(id ? [id] : []);
-  const editor = document.querySelector('#prop-text');
   const object = selectedObject();
   if (object?.type === 'text') editor.value = object.text;
   else if (document.activeElement === editor) editor.value = '';
@@ -694,23 +742,39 @@ function removePage() {
 }
 
 function copySelected() {
-  const object = selectedObject();
-  if (!object) return;
-  clipboardObject = { ...object };
-  showToast('Object copied. Paste it with Ctrl+V or Cmd+V.');
+  const selected = objects.filter((object) => selectedIds.has(object.id));
+  if (!selected.length) return;
+  clipboardPage = null;
+  clipboardObjects = selected.map((object) => ({ ...object }));
+  showToast(`${selected.length} object${selected.length === 1 ? '' : 's'} copied. Paste with Ctrl+V or Cmd+V.`);
 }
 
 function pasteObject() {
-  if (!clipboardObject) return;
-  const object = {
-    ...clipboardObject,
+  if (clipboardPage) {
+    const activeIndex = pages.findIndex((item) => item.id === activePageId);
+    const pastedPage = {
+      ...clipboardPage,
+      id: createId(),
+      objects: clipboardPage.objects.map((item) => ({ ...item, id: createId() })),
+    };
+    pages.splice(activeIndex + 1, 0, pastedPage);
+    setActivePage(pastedPage.id);
+    render();
+    saveDocument();
+    showToast('Page pasted beneath the selected page.');
+    return;
+  }
+  if (!clipboardObjects?.length) return;
+  const pasted = clipboardObjects.map((source) => ({
+    ...source,
     id: createId(),
-    name: `${clipboardObject.name || getObjectTypeLabel(clipboardObject)} copy`,
-    x: Math.max(0, Math.min(PAGE_WIDTH - clipboardObject.width, clipboardObject.x + 16)),
-    y: Math.max(0, Math.min(PAGE_HEIGHT - clipboardObject.height, clipboardObject.y + 16)),
-  };
-  objects.push(object);
-  selectedId = object.id;
+    name: `${source.name || getObjectTypeLabel(source)} copy`,
+    x: Math.max(0, Math.min(PAGE_WIDTH - source.width, source.x + 16)),
+    y: Math.max(0, Math.min(PAGE_HEIGHT - source.height, source.y + 16)),
+  }));
+  objects.push(...pasted);
+  selectedIds = new Set(pasted.map((object) => object.id));
+  selectedId = pasted.at(-1)?.id ?? null;
   render();
   saveDocument();
 }
@@ -727,27 +791,30 @@ function startDrag(event) {
   setActivePage(sourcePage.id, false);
   const object = objects.find((item) => item.id === id);
   if (!object) return;
-  selectObject(id);
+  if (!selectedIds.has(id)) selectObject(id);
+  const movingObjects = objects.filter((item) => selectedIds.has(item.id));
   const bounds = element.getBoundingClientRect();
-  dragPreview = element.cloneNode(true);
-  dragPreview.classList.remove('selected');
-  dragPreview.classList.add('drag-preview');
-  Object.assign(dragPreview.style, {
-    position: 'fixed',
-    zIndex: '10000',
-    left: `${bounds.left}px`,
-    top: `${bounds.top}px`,
-    width: `${object.width}px`,
-    height: `${object.height}px`,
-    transform: `scale(${zoom})`,
-    transformOrigin: 'top left',
-    pointerEvents: 'none',
-  });
-  document.body.append(dragPreview);
-  element.classList.add('drag-source');
+  dragPreview = movingObjects.map((movingObject) => {
+    const sourceElement = pagesContainer.querySelector(`.page[data-page-id="${CSS.escape(sourcePage.id)}"] [data-id="${CSS.escape(movingObject.id)}"]`);
+    if (!sourceElement) return null;
+    const sourceBounds = sourceElement.getBoundingClientRect();
+    const preview = sourceElement.cloneNode(true);
+    preview.classList.remove('selected');
+    preview.classList.add('drag-preview');
+    Object.assign(preview.style, {
+      position: 'fixed', zIndex: '10000', left: `${sourceBounds.left}px`, top: `${sourceBounds.top}px`,
+      width: `${movingObject.width}px`, height: `${movingObject.height}px`, transform: `scale(${zoom})`,
+      transformOrigin: 'top left', pointerEvents: 'none',
+    });
+    document.body.append(preview);
+    sourceElement.classList.add('drag-source');
+    return { element: preview, left: sourceBounds.left, top: sourceBounds.top, id: movingObject.id, x: movingObject.x, y: movingObject.y, width: movingObject.width, height: movingObject.height };
+  }).filter(Boolean);
   dragState = {
     mode: 'move',
     id,
+    movingIds: movingObjects.map((item) => item.id),
+    movingStarts: movingObjects.map((item) => ({ id: item.id, x: item.x, y: item.y, width: item.width, height: item.height })),
     startClientX: event.clientX,
     startClientY: event.clientY,
     startX: object.x,
@@ -808,10 +875,10 @@ function moveObject(event) {
   if (dragState.mode === 'move') {
     const dropTarget = pageAtPoint(event.clientX, event.clientY);
     dragState.dropPageId = dropTarget?.dataset.pageId || null;
-    if (dragPreview) {
-      dragPreview.style.left = `${event.clientX - dragState.grabX * zoom}px`;
-      dragPreview.style.top = `${event.clientY - dragState.grabY * zoom}px`;
-    }
+    dragPreview?.forEach((preview) => {
+      preview.element.style.left = `${preview.left + dx * zoom}px`;
+      preview.element.style.top = `${preview.top + dy * zoom}px`;
+    });
     document.querySelectorAll('.page').forEach((item) => {
       item.classList.toggle('drop-target', item.dataset.pageId === dragState.dropPageId && item.dataset.pageId !== dragState.sourcePageId);
     });
@@ -867,22 +934,30 @@ function endDrag(event) {
   const didMove = completedGesture.moved;
   dragState = null;
   window.removeEventListener('pointermove', moveObject);
-  dragPreview?.remove();
+  dragPreview?.forEach((preview) => preview.element.remove());
   dragPreview = null;
   document.querySelectorAll('.drag-source').forEach((item) => item.classList.remove('drag-source'));
   document.querySelectorAll('.page').forEach((item) => item.classList.remove('drop-target'));
   if (completedGesture.mode === 'move' && dropPageId) {
     const source = pages.find((item) => item.id === completedGesture.sourcePageId);
     const destination = pages.find((item) => item.id === dropPageId);
+    const moving = source?.objects.filter((item) => completedGesture.movingIds?.includes(item.id)) || [];
     const object = source?.objects.find((item) => item.id === completedGesture.id);
-    if (object && destination && source !== destination) {
+    if (object && moving.length && destination && source !== destination) {
       const rect = dropTarget.querySelector('.page-content').getBoundingClientRect();
-      object.x = Math.max(0, Math.min(PAGE_WIDTH - object.width, Math.round((event.clientX - rect.left) / zoom - completedGesture.grabX)));
-      object.y = Math.max(0, Math.min(PAGE_HEIGHT - object.height, Math.round((event.clientY - rect.top) / zoom - completedGesture.grabY)));
-      source.objects = source.objects.filter((item) => item.id !== object.id);
-      destination.objects.push(object);
+      const desiredX = Math.round((event.clientX - rect.left) / zoom - completedGesture.grabX);
+      const desiredY = Math.round((event.clientY - rect.top) / zoom - completedGesture.grabY);
+      const dx = desiredX - completedGesture.startX;
+      const dy = desiredY - completedGesture.startY;
+      const starts = completedGesture.movingStarts;
+      const offsetX = Math.max(-Math.min(...starts.map((item) => item.x)), Math.min(dx, PAGE_WIDTH - Math.max(...starts.map((item) => item.x + item.width))));
+      const offsetY = Math.max(-Math.min(...starts.map((item) => item.y)), Math.min(dy, PAGE_HEIGHT - Math.max(...starts.map((item) => item.y + item.height))));
+      moving.forEach((item) => { item.x += offsetX; item.y += offsetY; });
+      source.objects = source.objects.filter((item) => !completedGesture.movingIds.includes(item.id));
+      destination.objects.push(...moving);
       activePageId = destination.id;
       objects = destination.objects;
+      selectedIds = new Set(moving.map((item) => item.id));
       selectedId = object.id;
       render();
       saveDocument();
@@ -891,13 +966,20 @@ function endDrag(event) {
     if (object && source === destination) {
       const dx = Math.round((event.clientX - completedGesture.startClientX) / zoom);
       const dy = Math.round((event.clientY - completedGesture.startClientY) / zoom);
-      object.x = Math.max(0, Math.min(PAGE_WIDTH - object.width, completedGesture.startX + dx));
-      object.y = Math.max(0, Math.min(PAGE_HEIGHT - object.height, completedGesture.startY + dy));
+      const starts = completedGesture.movingStarts;
+      const offsetX = Math.max(-Math.min(...starts.map((item) => item.x)), Math.min(dx, PAGE_WIDTH - Math.max(...starts.map((item) => item.x + item.width))));
+      const offsetY = Math.max(-Math.min(...starts.map((item) => item.y)), Math.min(dy, PAGE_HEIGHT - Math.max(...starts.map((item) => item.y + item.height))));
+      moving.forEach((item) => {
+        const start = starts.find((entry) => entry.id === item.id);
+        item.x = start.x + offsetX;
+        item.y = start.y + offsetY;
+      });
     }
     if (!didMove && source) {
       activePageId = source.id;
       objects = source.objects;
       selectedId = completedGesture.id;
+      selectedIds = new Set(completedGesture.movingIds || [completedGesture.id]);
     }
     if (source) {
       activePageId = source.id;
@@ -1131,8 +1213,9 @@ document.querySelector('#project-file').addEventListener('change', (event) => {
       PAGE_HEIGHT = PAGE_SIZES[pageSizeId].height;
       document.querySelector('#paper-size').value = pageSizeId;
       objects = pages.find((item) => item.id === activePageId).objects;
-      selectedId = null;
-      clipboardObject = null;
+       selectedId = null;
+        clipboardObjects = null;
+        clipboardPage = null;
       render();
       saveDocument();
       showToast('Project opened. You can continue editing.');
@@ -1277,10 +1360,71 @@ function alignSelectedLines(value, selectedStart, selectedEnd, align) {
   return { text: `${value.slice(0, start)}${replacement}${value.slice(end)}`, selectionStart: start, selectionEnd: start + replacement.length };
 }
 
+function toggleInlineFormatAtCaret(value, caret, key) {
+  const tags = {
+    bold: { name: 'b', open: '<b>', close: '</b>' },
+    italic: { name: 'i', open: '<i>', close: '</i>' },
+    underline: { name: 'u', open: '<u>', close: '</u>' },
+  };
+  const target = tags[key];
+  if (!target) return null;
+
+  const stack = [];
+  const tagPattern = /<(\/)?(b|i|u)>/gi;
+  for (const match of value.slice(0, caret).matchAll(tagPattern)) {
+    const tag = Object.values(tags).find((item) => item.name === match[2].toLowerCase());
+    if (!tag) continue;
+    if (match[1]) {
+      const index = stack.map((item) => item.name).lastIndexOf(tag.name);
+      if (index !== -1) stack.splice(index, 1);
+    } else stack.push(tag);
+  }
+
+  const activeIndex = stack.map((item) => item.name).lastIndexOf(target.name);
+  const before = value.slice(0, caret);
+  let after = value.slice(caret);
+  if (activeIndex === -1) {
+    return { text: `${before}${target.open}${target.close}${after}`, caret: caret + target.open.length };
+  }
+
+  // At an empty formatting marker the closing tags are immediately after the
+  // caret. Move those closures to the caret so subsequent typing stays outside
+  // the toggled style while any outer styles remain active.
+  const closingStack = stack.slice().reverse();
+  let consumed = 0;
+  for (const item of closingStack) {
+    const close = after.slice(consumed, consumed + item.close.length);
+    if (close.toLowerCase() !== item.close) break;
+    consumed += item.close.length;
+  }
+  after = after.slice(consumed);
+
+  const closed = stack.slice(activeIndex).reverse().map((item) => item.close).join('');
+  const reopened = stack.slice(activeIndex + 1);
+  const reopenOpen = reopened.map((item) => item.open).join('');
+  const reopenClose = reopened.slice().reverse().map((item) => item.close).join('');
+  return {
+    text: `${before}${closed}${reopenOpen}${reopenClose}${after}`,
+    caret: caret + closed.length + reopenOpen.length,
+  };
+}
+
 function applyInlineFormat(key) {
   const object = selectedObject();
   const editor = document.querySelector('#prop-text');
-  if (object?.type !== 'text' || document.activeElement !== editor || editor.selectionStart === editor.selectionEnd) return;
+  if (object?.type !== 'text' || document.activeElement !== editor) return;
+  if (editor.selectionStart === editor.selectionEnd) {
+    const caret = editor.selectionStart;
+    const result = toggleInlineFormatAtCaret(editor.value, caret, key);
+    if (!result) return;
+    object.text = result.text;
+    editor.value = object.text;
+    editor.focus();
+    editor.setSelectionRange(result.caret, result.caret);
+    renderPage();
+    saveDocument();
+    return;
+  }
   const result = toggleInlineMarkup(editor.value, editor.selectionStart, editor.selectionEnd, key);
   object.text = result.text;
   editor.value = object.text;
@@ -1352,26 +1496,25 @@ window.addEventListener('keydown', (event) => {
   const isEditing = target instanceof HTMLElement &&
     (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
   if (isEditing) return;
-  if (modifier && event.key.toLowerCase() === 'c' && selectedId) {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+    pressedArrowKeys.add(event.key);
+  }
+  if (modifier && event.key.toLowerCase() === 'c' && selectedIds.size) {
     event.preventDefault();
     copySelected();
     return;
   }
-  if (modifier && event.key.toLowerCase() === 'v' && clipboardObject) {
+  if (modifier && event.key.toLowerCase() === 'v' && (clipboardObjects?.length || clipboardPage)) {
     event.preventDefault();
     pasteObject();
     return;
   }
   const step = event.shiftKey ? 10 : 1;
-  const movement = {
-    ArrowLeft: [-step, 0],
-    ArrowRight: [step, 0],
-    ArrowUp: [0, -step],
-    ArrowDown: [0, step],
-  }[event.key];
-  if (movement && selectedId) {
+  const horizontal = Number(pressedArrowKeys.has('ArrowRight')) - Number(pressedArrowKeys.has('ArrowLeft'));
+  const vertical = Number(pressedArrowKeys.has('ArrowDown')) - Number(pressedArrowKeys.has('ArrowUp'));
+  if (pressedArrowKeys.has(event.key) && selectedId) {
     event.preventDefault();
-    moveSelected(movement[0], movement[1]);
+    if (horizontal || vertical) moveSelected(horizontal * step, vertical * step);
   } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId) {
     event.preventDefault();
     deleteSelected();
@@ -1391,5 +1534,10 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
+window.addEventListener('keyup', (event) => {
+  pressedArrowKeys.delete(event.key);
+});
+
 render();
 setZoom(DEFAULT_ZOOM);
+

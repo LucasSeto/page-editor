@@ -45,6 +45,7 @@ let pageSizeId = savedDocument.pageSizeId;
 let PAGE_WIDTH = PAGE_SIZES[pageSizeId].width;
 let PAGE_HEIGHT = PAGE_SIZES[pageSizeId].height;
 let pages = savedDocument.pages;
+let projectName = savedDocument.projectName || 'Untitled Project';
 let activePageId = savedDocument.activePageId;
 let objects = pages.find((item) => item.id === activePageId).objects;
 let selectedId = null;
@@ -200,7 +201,7 @@ function loadDocument() {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (!saved) {
       const firstPage = createPage('Page 1');
-      return { pages: [firstPage], activePageId: firstPage.id, pageSizeId: 'A4' };
+      return { pages: [firstPage], activePageId: firstPage.id, pageSizeId: 'A4', projectName: 'Untitled Project' };
     }
     const parsed = JSON.parse(saved);
     const normalizeObjects = (items) => (Array.isArray(items) ? items : [])
@@ -220,12 +221,12 @@ function loadDocument() {
     const activeId = validPages.some((item) => item.id === savedActivePageId)
       ? savedActivePageId
       : validPages[0].id;
-    return { pages: validPages, activePageId: activeId, pageSizeId: restoredPageSize(parsed) };
+    return { pages: validPages, activePageId: activeId, pageSizeId: restoredPageSize(parsed), projectName: typeof parsed?.projectName === 'string' ? parsed.projectName : 'Untitled Project' };
   } catch (error) {
     console.error('Could not restore the saved document.', error);
     showToast('Could not load the saved document.');
     const firstPage = createPage('Page 1');
-    return { pages: [firstPage], activePageId: firstPage.id, pageSizeId: 'A4' };
+    return { pages: [firstPage], activePageId: firstPage.id, pageSizeId: 'A4', projectName: 'Untitled Project' };
   }
 }
 
@@ -256,7 +257,7 @@ function parseProjectFile(project) {
   const activePageId = importedPages.some((item) => item.id === project.activePageId)
     ? project.activePageId
     : importedPages[0].id;
-  return { pages: importedPages, activePageId, pageSizeId };
+  return { pages: importedPages, activePageId, pageSizeId, projectName: typeof project.projectName === 'string' ? project.projectName : 'Untitled Project' };
 }
 
 function syncActivePage() {
@@ -274,7 +275,7 @@ function saveDocument() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ pages, activePageId, pageSizeId, pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ projectName, pages, activePageId, pageSizeId, pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT }));
       saveStatus.textContent = 'Saved locally';
     } catch (error) {
       console.error('Could not save the document to browser storage.', error);
@@ -628,12 +629,25 @@ function renderPages() {
       render();
       saveDocument();
     });
-    const button = document.createElement('button');
-    button.type = 'button';
+    const button = document.createElement('input');
+    button.type = 'text';
     button.className = 'page-row-button';
-    button.setAttribute('aria-current', item.id === activePageId ? 'page' : 'false');
-    button.textContent = `${String(index + 1).padStart(2, '0')}  ${item.name || `Page ${index + 1}`}`;
-    button.addEventListener('click', () => { setActivePage(item.id); render(); });
+    button.setAttribute('aria-label', `Page ${index + 1} name`);
+    button.value = item.name || `Page ${index + 1}`;
+    button.addEventListener('focus', () => {
+      if (activePageId !== item.id) {
+        setActivePage(item.id);
+        list.querySelectorAll('.page-row').forEach((entry) => entry.classList.toggle('active', entry.dataset.pageId === item.id));
+        renderPage();
+      }
+    });
+    button.addEventListener('input', () => {
+      item.name = button.value;
+      const canvasTitle = pagesContainer.querySelector(`[data-page-id="${CSS.escape(item.id)}"]`)?.closest('.page-zoom')?.previousElementSibling;
+      if (canvasTitle) canvasTitle.textContent = item.name || `Page ${index + 1}`;
+      saveDocument();
+    });
+    button.addEventListener('blur', saveDocument);
     const grip = document.createElement('span');
     grip.className = 'page-row-grip';
     grip.textContent = '⠿';
@@ -1096,15 +1110,17 @@ async function exportPdf() {
     const project = {
       format: 'pixelpaper-project',
       version: 1,
+      projectName: projectName.trim() || 'Untitled Project',
       pageWidth: PAGE_WIDTH,
       pageHeight: PAGE_HEIGHT,
       activePageId,
       pages,
     };
-    downloadBlob(doc.output('blob'), 'pixelpaper-document.pdf');
+    const fileBaseName = (projectName.trim() || 'Untitled Project').replace(/\s/g, '-');
+    downloadBlob(doc.output('blob'), `${fileBaseName}.pdf`);
     downloadBlob(
       new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }),
-      'pixelpaper-project.json',
+      `${fileBaseName}.json`,
     );
     showToast('Your PDF and editable project file are ready to download.');
   } catch (error) {
@@ -1207,6 +1223,8 @@ document.querySelector('#project-file').addEventListener('change', (event) => {
       const hasCurrentContent = pages.some((item) => item.objects.length > 0);
       if (hasCurrentContent && !window.confirm('Opening this project will replace the current document. Continue?')) return;
       pages = imported.pages;
+      projectName = imported.projectName;
+      projectNameInput.value = projectName;
       activePageId = imported.activePageId;
       pageSizeId = imported.pageSizeId;
       PAGE_WIDTH = PAGE_SIZES[pageSizeId].width;
@@ -1460,6 +1478,16 @@ document.querySelector('#remove-object').addEventListener('click', deleteSelecte
 document.querySelector('#add-page').addEventListener('click', addPage);
 document.querySelector('#remove-page').addEventListener('click', removePage);
 document.querySelector('#paper-size').value = pageSizeId;
+const projectNameInput = document.querySelector('#project-name');
+projectNameInput.value = projectName;
+projectNameInput.addEventListener('input', () => {
+  projectName = projectNameInput.value;
+  saveDocument();
+});
+projectNameInput.addEventListener('blur', () => {
+  projectName = projectNameInput.value;
+  saveDocument();
+});
 document.querySelector('#paper-size').addEventListener('change', (event) => setPaperSize(event.currentTarget.value));
 document.querySelector('#zoom-in').addEventListener('click', () => setZoom(zoom + 0.1));
 document.querySelector('#zoom-out').addEventListener('click', () => setZoom(zoom - 0.1));

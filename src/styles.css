@@ -39,6 +39,11 @@ button { color: inherit; }
 .workspace { height: 100vh; min-height: 0; display: grid; grid-template-columns: 224px minmax(420px, 1fr) 276px; overflow: hidden; }
 .tools-panel, .inspector-panel { height: 100%; min-height: 0; overflow-y: auto; background: #fbfaf7; }
 .tools-panel { padding: 28px 17px 18px; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.project-name-field { display: block; margin: 0 0 18px; padding: 0 4px; }
+.project-name-field > span { display: block; margin-bottom: 7px; color: #a0a29b; font: 500 9px 'DM Mono', monospace; letter-spacing: 1.05px; }
+.project-name-field input { display: block; width: 100%; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid #e8e7e1; border-radius: 6px; outline: 0; background: #fff; color: #474a44; font-size: 11px; font-weight: 500; transition: border-color .15s, box-shadow .15s; }
+.project-name-field input:hover { border-color: #d8ded5; }
+.project-name-field input:focus { border-color: #a6bba9; box-shadow: 0 0 0 2px #e8f0e9; }
 .panel-eyebrow { margin: 0; color: #a0a29b; font: 500 9px 'DM Mono', monospace; letter-spacing: 1.05px; }
 .tool-button { width: 100%; padding: 10px 8px; margin-top: 12px; display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 9px; text-align: left; border: 1px solid transparent; border-radius: 8px; background: transparent; cursor: pointer; }
 .tool-button:hover { border-color: #e8e8e0; background: #fff; }
@@ -64,7 +69,7 @@ button { color: inherit; }
 .page-actions { display: flex; gap: 3px; }
 .page-list { display: grid; gap: 3px; max-height: 24vh; margin-top: 9px; overflow-y: auto; }
 .page-row { display: flex; align-items: center; min-width: 0; border-radius: 6px; }
-.page-row-button { flex: 1; min-width: 0; height: 31px; padding: 0 8px; overflow: hidden; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #646860; text-align: left; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; cursor: pointer; }
+.page-row-button { flex: 1; min-width: 0; height: 31px; padding: 0 8px; overflow: hidden; border: 1px solid transparent; border-radius: 6px; outline: 0; background: transparent; color: #646860; text-align: left; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; cursor: text; }
 .page-row-button:hover { background: #f2f1ed; }
 .page-row.active .page-row-button { border-color: #dce5db; background: #edf2ed; color: #355747; font-weight: 600; }
 .page-row { cursor: grab; }
